@@ -1,0 +1,75 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  fullName  String
+  createdAt DateTime @default(now())
+
+  wallet      Wallet?
+  deposits    Deposit[]
+  investments Investment[]
+}
+
+model Wallet {
+  id     String @id @default(uuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id])
+
+  mainBalance       Decimal @default(0)
+  investmentBalance Decimal @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Deposit {
+  id     String @id @default(uuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+
+  amount   Decimal @db.Decimal(18, 2)
+  currency String  @default("USD")
+  status   String  @default("PENDING") // PENDING | APPROVED | REJECTED
+
+  createdAt DateTime @default(now())
+}
+
+model InvestmentPlan {
+  id             String  @id @default(uuid())
+  name           String
+  durationMonths Int
+  monthlyROI     Decimal @db.Decimal(5, 2) // e.g. 5.00 = 5%
+  minAmount      Decimal @db.Decimal(18, 2)
+  isActive       Boolean @default(true)
+
+  investments Investment[]
+
+  createdAt DateTime @default(now())
+}
+
+model Investment {
+  id     String @id @default(uuid())
+  userId String
+  planId String
+
+  principal      Decimal @db.Decimal(18, 2)
+  expectedReturn Decimal @db.Decimal(18, 2)
+
+  startDate  DateTime @default(now())
+  endDate    DateTime
+  status     String   @default("ACTIVE")
+  reinvested Boolean  @default(false)
+
+  user User           @relation(fields: [userId], references: [id])
+  plan InvestmentPlan @relation(fields: [planId], references: [id])
+
+  createdAt DateTime @default(now())
+}
