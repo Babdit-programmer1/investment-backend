@@ -7,32 +7,43 @@ const app = express();
 const PORT = 3000;
 
 app.use(express.json());
+/**
+ * ============================
+ * Admin Middleware (Owner Only)
+ * ============================
+ */
+function requireAdmin(...args: [req: any, res: any, next: any]) {
+  const [req, res, next] = args;
+  const adminEmail = req.headers["x-admin-email"];
+  if (!adminEmail) return res.status(401).json({ error: "Admin email required" });
+  if (adminEmail !== process.env.OWNER_EMAIL)
+    return res.status(403).json({ error: "Forbidden" });
+  next();
+}
 
 /**
- * =========================
- * HEALTH CHECK
- * =========================
+ * ============
+ * Health Check
+ * ============
  */
 app.get("/health", async (req, res) => {
   try {
     await prisma.$queryRaw`SELECT 1`;
     res.json({ status: "ok", db: "connected" });
-  } catch (error) {
-    res.status(500).json({ status: "error", error: error.message });
+  } catch (e) {
+    res.status(500).json({ status: "error", error: e.message });
   }
 });
 
 /**
- * =========================
- * CREATE USER + WALLET
- * =========================
+ * =======================
+ * Create User + Wallet
+ * =======================
  */
 app.post("/users", async (req, res) => {
   const { email, fullName } = req.body;
-
-  if (!email || !fullName) {
+  if (!email || !fullName)
     return res.status(400).json({ error: "email and fullName required" });
-  }
 
   try {
     const user = await prisma.user.create({
@@ -41,51 +52,52 @@ app.post("/users", async (req, res) => {
         fullName,
         wallet: { create: {} },
       },
-      include: {
-        wallet: true,
-      },
+      include: { wallet: true },
     });
-
     res.status(201).json(user);
-  } catch (error) {
-    res.status(400).json({ error: error.message });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
   }
 });
 
 /**
- * =========================
- * CREATE DEPOSIT (PENDING)
- * =========================
+ * =======================
+ * Create Deposit (PENDING)
+ * =======================
  */
 app.post("/wallet/deposits", async (req, res) => {
   const { userId, amount } = req.body;
-
-  if (!userId || !amount) {
-    return res.status(400).json({
-      error: "userId and amount are required",
-    });
-  }
+  if (!userId || !amount)
+    return res.status(400).json({ error: "userId and amount required" });
 
   try {
     const deposit = await prisma.deposit.create({
-      data: {
-        userId,
-        amount,
-      },
+      data: { userId, amount },
     });
-
     res.status(201).json(deposit);
-  } catch (error) {
-    res.status(400).json({ error: error.message });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
   }
 });
 
 /**
- * =========================
- * ADMIN: APPROVE DEPOSIT
- * =========================
+ * =======================
+ * Admin: List Deposits
+ * =======================
  */
-app.post("/admin/deposits/:id/approve", async (req, res) => {
+app.get("/admin/deposits", requireAdmin, async (req, res) => {
+  const deposits = await prisma.deposit.findMany({
+    orderBy: { createdAt: "desc" },
+  });
+  res.json(deposits);
+});
+
+/**
+ * =======================
+ * Admin: Approve Deposit
+ * =======================
+ */
+app.post("/admin/deposits/:id/approve", requireAdmin, async (req, res) => {
   const depositId = req.params.id;
 
   try {
@@ -93,16 +105,12 @@ app.post("/admin/deposits/:id/approve", async (req, res) => {
       const deposit = await tx.deposit.findUnique({
         where: { id: depositId },
       });
-
-      if (!deposit || deposit.status !== "PENDING") {
+      if (!deposit || deposit.status !== "PENDING")
         throw new Error("Invalid deposit");
-      }
 
       const updatedWallet = await tx.wallet.update({
         where: { userId: deposit.userId },
-        data: {
-          mainBalance: { increment: deposit.amount },
-        },
+        data: { mainBalance: { increment: deposit.amount } },
       });
 
       await tx.deposit.update({
@@ -114,98 +122,44 @@ app.post("/admin/deposits/:id/approve", async (req, res) => {
     });
 
     res.json({ success: true, wallet });
-  } catch (error) {
-    res.status(400).json({ error: error.message });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
   }
 });
 
 /**
- * =========================
- * ADMIN: LIST DEPOSITS
- * =========================
+ * =======================
+ * Start Investment (Monthly)
+ * =======================
  */
-app.get("/admin/deposits", async (req, res) => {
-  const deposits = await prisma.deposit.findMany({
-    orderBy: { createdAt: "desc" },
-  });
+app.post("/investments/start", async (req, res) => {
+  const { userId, planId, amount } = req.body;
 
-  res.json(deposits);
-});
-
-/**
- * =========================
- * ADMIN: CREATE INVESTMENT PLAN
- * =========================
- */
-app.post("/admin/plans", async (req, res) => {
-  const { name, durationMonths, monthlyROI, minAmount } = req.body;
-
-  if (!name || !durationMonths || !monthlyROI || !minAmount) {
+  if (!userId || !planId || !amount)
     return res.status(400).json({ error: "Missing fields" });
-  }
-
-  try {
-    const plan = await prisma.investmentPlan.create({
-      data: {
-        name,
-        durationMonths,
-        monthlyROI,
-        minAmount,
-      },
-    });
-
-    res.status(201).json(plan);
-  } catch (error) {
-    res.status(400).json({ error: error.message });
-  }
-});
-
-/**
- * =========================
- * USER: INVEST
- * =========================
- */
-app.post("/invest", async (req, res) => {
-  const { userId, planId, principal } = req.body;
-
-  if (!userId || !planId || !principal) {
-    return res.status(400).json({ error: "Missing fields" });
-  }
 
   try {
     const investment = await prisma.$transaction(async (tx) => {
-      const wallet = await tx.wallet.findUnique({
-        where: { userId },
-      });
-
-      if (!wallet || wallet.mainBalance < principal) {
+      const wallet = await tx.wallet.findUnique({ where: { userId } });
+      if (!wallet || wallet.mainBalance < amount)
         throw new Error("Insufficient balance");
-      }
 
       const plan = await tx.investmentPlan.findUnique({
         where: { id: planId },
       });
-
-      if (!plan || !plan.isActive) {
-        throw new Error("Invalid investment plan");
-      }
-
-      if (principal < plan.minAmount) {
-        throw new Error("Amount below minimum investment");
-      }
-
-      const expectedReturn =
-        principal +
-        principal * (Number(plan.monthlyROI) / 100) * plan.durationMonths;
+      if (!plan || !plan.isActive)
+        throw new Error("Invalid plan");
 
       const endDate = new Date();
       endDate.setMonth(endDate.getMonth() + plan.durationMonths);
 
+      const expectedReturn = amount * (Number(plan.monthlyROI) / 100) * plan.durationMonths;
+
       await tx.wallet.update({
         where: { userId },
         data: {
-          mainBalance: { decrement: principal },
-          investmentBalance: { increment: principal },
+          mainBalance: { decrement: amount },
+          investmentBalance: { increment: amount },
         },
       });
 
@@ -213,7 +167,7 @@ app.post("/invest", async (req, res) => {
         data: {
           userId,
           planId,
-          principal,
+          principal: amount,
           expectedReturn,
           endDate,
         },
@@ -221,15 +175,28 @@ app.post("/invest", async (req, res) => {
     });
 
     res.status(201).json(investment);
-  } catch (error) {
-    res.status(400).json({ error: error.message });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
   }
 });
 
 /**
- * =========================
- * SERVER START
- * =========================
+ * =======================
+ * Admin: List Investments
+ * =======================
+ */
+app.get("/admin/investments", requireAdmin, async (req, res) => {
+  const investments = await prisma.investment.findMany({
+    include: { user: true, plan: true },
+    orderBy: { createdAt: "desc" },
+  });
+  res.json(investments);
+});
+
+/**
+ * ============
+ * Start Server
+ * ============
  */
 app.listen(PORT, () => {
   console.log(`✅ Server running on http://localhost:${PORT}`);
