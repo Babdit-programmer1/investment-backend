@@ -73,3 +73,11 @@ model Investment {
 
   createdAt DateTime @default(now())
 }
+
+model PlatformWallet {
+  id        String   @id @default(uuid())
+  chain     String   // BTC, ETH, USDT-TRC20, USDC-ERC20
+  address   String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+}
